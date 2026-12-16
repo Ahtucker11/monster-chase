@@ -49,5 +49,15 @@ test('finish a course, bank coins once and reload the wallet', async t => {
   assert.equal(await coins(), reward);
   await page.reload();
   assert.equal(await coins(), reward);
+  // A course of trees. Start holding duck in the air and keep it held.
+  await page.evaluate(() => { Math.random = () => 0.85; });
+  await step(1);
+  await page.keyboard.press('Digit1');
+  await page.getByRole('button', { name: 'Jump' }).tap();
+  await step(15);
+  await page.keyboard.down('ArrowDown');
+  await step(1250);
+  await page.keyboard.up('ArrowDown');
+  assert.ok(await coins() > reward);
   assert.deepEqual(errors, []);
 });

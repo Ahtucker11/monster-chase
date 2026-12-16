@@ -278,16 +278,20 @@ canvas.addEventListener('mousemove',e=>{
 });
 canvas.addEventListener('mouseleave',()=>{mouseX=mouseY=-1;});
 
+const duckKeys = new Set();
 function resetInput() {
+  duckKeys.clear();
   mon.ducking = false;
 }
 
 function setInput(code, down) {
-  if (state !== 'playing' || paused || hitTimer > 0) return;
+  if (state !== 'playing' || paused) return;
   if (code === 'ArrowDown' || code === 'KeyS') {
-    mon.ducking = down && !mon.jumping;
+    if (down) duckKeys.add(code);
+    else duckKeys.delete(code);
     return;
   }
+  if (hitTimer > 0) return;
   if (!down || !['ArrowUp', 'KeyW', 'Space'].includes(code)) return;
   const boost = save.selected.hat === 'propeller' ? 1.25 : 1;
   mon.ducking = false;
@@ -420,6 +424,7 @@ function genLevel(){
   }
 }
 function startLevel(){
+  resetInput();
   showControls(true);
   scroll=0;lvlScore=0;laserX=-130;hitTimer=0;shake=0;
   mon={y:GROUND-MON_H,vy:0,jumping:false,dblJump:true,ducking:false,rf:0,flash:0};
@@ -1071,6 +1076,8 @@ function update(dt){
   const L=LEVELS[lvl];scroll+=L.speed*dt;mon.rf+=dt;
   if(mon.jumping){mon.vy+=GRAVITY*dt;mon.y+=mon.vy*dt;
     if(mon.y>=GROUND-MON_H){mon.y=GROUND-MON_H;mon.vy=0;mon.jumping=false;mon.dblJump=true;}}
+  // Holding duck during a jump takes effect as soon as we land.
+  mon.ducking = !mon.jumping && duckKeys.size > 0;
   laserX+=L.laserSpd*dt;
   if(laserX+12>=MON_X){sndGameOver();showControls(false);state='gameOver';return;}
   if(scroll>=L.length-MON_X){
