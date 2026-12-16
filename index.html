@@ -2,16 +2,105 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Monster Chase!</title>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
-body{background:#1a1a2e;display:flex;justify-content:center;align-items:center;min-height:100vh;overflow:hidden}
-canvas{display:block;max-width:100vw;max-height:100vh;border-radius:8px;cursor:pointer}
+body {
+  --controls: 0px;
+  background: #1a1a2e;
+  color: white;
+  font: bold 16px system-ui, sans-serif;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+canvas {
+  display: block;
+  max-width: 100vw;
+  width: min(100vw, 800px, calc((100dvh - var(--controls)) * 800 / 450));
+  height: auto;
+  border-radius: 8px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+main { position: relative; }
+button {
+  border: 0;
+  color: white;
+  font: inherit;
+  border-radius: 14px;
+  padding: 10px;
+  min-height: 44px;
+  cursor: pointer;
+  background: #373757;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+button:active { background: #555596; }
+#pause {
+  position: absolute;
+  top: 13%;
+  right: 1%;
+  background: #0c112acf;
+  font-size: 14px;
+}
+#break {
+  position: absolute;
+  inset: 0;
+  background: #100d29d9;
+  border-radius: 8px;
+  text-align: center;
+}
+#break:not([hidden]) { display: grid; place-content: center; gap: 14px; }
+#resume, #pad button:last-child { background: #ffda62; color: #241b32; }
+#pad { display: none; }
+@media (any-pointer: coarse), (max-width: 700px) {
+  main.playing { --controls: calc(72px + env(safe-area-inset-bottom)); }
+  main.playing #pause {
+    top: auto;
+    bottom: calc(var(--controls) - 64px);
+    right: max(8px, env(safe-area-inset-right));
+    height: 56px;
+    width: 56px;
+    padding: 0;
+    z-index: 1;
+  }
+  main.playing #pad {
+    display: flex;
+    gap: 8px;
+    height: var(--controls);
+    padding: 8px calc(64px + max(8px, env(safe-area-inset-right))) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  }
+  #pad button { flex: 1; font-size: clamp(14px, 3vw, 20px); }
+  #pad button:disabled { opacity: 0.45; }
+}
 </style>
 </head>
 <body>
-<canvas id="game"></canvas>
+<main>
+  <canvas id="game" aria-label="Monster Chase"></canvas>
+  <button id="pause" hidden>Pause</button>
+  <div id="break" hidden>
+    <h2>Paused</h2>
+    <div>
+      <button id="resume">Resume</button>
+      <button id="menu">Main menu</button>
+    </div>
+  </div>
+  <div id="pad">
+    <button data-key="ArrowDown">Hold to duck</button>
+    <button data-key="ArrowUp">Jump</button>
+  </div>
+</main>
 <script>
 (() => {
 'use strict';
@@ -80,21 +169,23 @@ const TAB_ICONS = ['Body','Eyes','Mouth','Hat','Shoes'];
 
 // ========== SAVE SYSTEM ==========
 const SAVE_KEY = 'monster-chase-save';
-let save;
-function loadSave(){
-  try{const d=JSON.parse(localStorage.getItem(SAVE_KEY));
-    if(d&&d.coins!==undefined&&d.unlocked&&d.selected) return d;}catch(e){}
-  return{coins:0,
-    unlocked:{body:['purple'],eyes:['normal'],mouth:['smile'],hat:['horns'],shoes:['red']},
-    selected:{body:'purple',eyes:'normal',mouth:'smile',hat:'horns',shoes:'red'}};
+function loadSave() {
+  let data;
+  try { data = JSON.parse(localStorage.getItem(SAVE_KEY)); } catch {}
+  const coins = Number.isSafeInteger(data?.coins) && data.coins >= 0 ? data.coins : 0;
+  const result = { coins, unlocked: {}, selected: {} };
+  for (const [category, options] of Object.entries(CUST)) {
+    const owned = data?.unlocked?.[category];
+    result.unlocked[category] = options
+      .filter(item => item.cost === 0 || (Array.isArray(owned) && owned.includes(item.id)))
+      .map(item => item.id);
+    const id = data?.selected?.[category];
+    result.selected[category] = result.unlocked[category].includes(id) ? id : options[0].id;
+  }
+  return result;
 }
+const save = loadSave();
 function saveSave(){try{localStorage.setItem(SAVE_KEY,JSON.stringify(save));}catch(e){}}
-save = loadSave();
-// Migrate old saves: 'none' hat → 'horns'
-if(save.selected.hat==='none')save.selected.hat='horns';
-if(save.unlocked.hat.includes('none')){save.unlocked.hat[save.unlocked.hat.indexOf('none')]='horns';}
-if(!save.unlocked.hat.includes('horns'))save.unlocked.hat.unshift('horns');
-saveSave();
 
 // ========== SOUND ==========
 let audioCtx=null;
@@ -134,7 +225,51 @@ let flashTimer = 0;
 let mon={y:GROUND-MON_H,vy:0,jumping:false,dblJump:true,ducking:false,rf:0,flash:0};
 
 // ========== INPUT ==========
-let upDown=false;
+const stage = document.querySelector('main');
+const pauseButton = document.getElementById('pause');
+const pausePanel = document.getElementById('break');
+const pads = document.querySelectorAll('#pad button');
+let paused = false;
+
+function showControls(playing) {
+  stage.classList.toggle('playing', playing);
+  pauseButton.hidden = !playing || paused;
+  pausePanel.hidden = !paused;
+  for (const pad of pads) pad.disabled = paused;
+}
+
+function pauseGame(value) {
+  if (!(state === 'playing')) return;
+  paused = value;
+  resetInput();
+  showControls(true);
+}
+
+pauseButton.onclick = () => pauseGame(true);
+document.getElementById('resume').onclick = () => pauseGame(false);
+document.getElementById('menu').onclick = () => {
+  pauseGame(false);
+  state = 'title';
+  showControls(false);
+};
+window.addEventListener('blur', () => pauseGame(true));
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) pauseGame(true);
+});
+
+for (const pad of pads) {
+  const code = pad.dataset.key;
+  pad.oncontextmenu = event => event.preventDefault();
+  pad.onpointerdown = event => {
+    event.preventDefault();
+    if (paused || !(state === 'playing')) return;
+    pad.setPointerCapture(event.pointerId);
+    setInput(code, true);
+  };
+  // Lost capture covers release, interrupted gestures and dragging off a button.
+  pad.onlostpointercapture = () => setInput(code, false);
+}
+
 let mouseX=-1,mouseY=-1;
 
 canvas.addEventListener('mousemove',e=>{
@@ -143,27 +278,57 @@ canvas.addEventListener('mousemove',e=>{
 });
 canvas.addEventListener('mouseleave',()=>{mouseX=mouseY=-1;});
 
-window.addEventListener('keydown',e=>{
-  if(e.key==='ArrowUp'||e.key==='ArrowDown'||e.key===' ')e.preventDefault();
-  if(state==='customize'){if(e.key==='Escape'||e.key==='Backspace'){state='title';}return;}
-  if(state==='title')return; // title uses click only now
-  if(state==='levelComplete'){state='title';return;}
-  if(state==='gameOver'){retryLevel();return;}
-  if(state==='champion'){state='title';lvl=0;totalScore=0;return;}
-  if(state!=='playing')return;
-  if((e.key==='ArrowUp'||e.key===' '||e.key==='w')&&!upDown){
-    upDown=true;
-    const propBoost=save.selected.hat==='propeller'?1.25:1;
-    if(!mon.jumping){mon.vy=JUMP_VEL*propBoost;mon.jumping=true;mon.dblJump=true;sndJump();}
-    else if(mon.dblJump){mon.vy=DBL_JUMP_VEL*propBoost;mon.dblJump=false;sndDblJump();
-      spawnParts(MON_X+MON_W/2,mon.y+MON_H,6,'#C4B5FD');}
+function resetInput() {
+  mon.ducking = false;
+}
+
+function setInput(code, down) {
+  if (state !== 'playing' || paused || hitTimer > 0) return;
+  if (code === 'ArrowDown' || code === 'KeyS') {
+    mon.ducking = down && !mon.jumping;
+    return;
   }
-  if(e.key==='ArrowDown'||e.key==='s')mon.ducking=true;
+  if (!down || !['ArrowUp', 'KeyW', 'Space'].includes(code)) return;
+  const boost = save.selected.hat === 'propeller' ? 1.25 : 1;
+  mon.ducking = false;
+  if (!mon.jumping) {
+    mon.vy = JUMP_VEL * boost;
+    mon.jumping = true;
+    mon.dblJump = true;
+    sndJump();
+  } else if (mon.dblJump) {
+    mon.vy = DBL_JUMP_VEL * boost;
+    mon.dblJump = false;
+    sndDblJump();
+    spawnParts(MON_X + MON_W / 2, mon.y + MON_H, 6, '#C4B5FD');
+  }
+}
+
+window.addEventListener('keydown', event => {
+  const code = event.code;
+  if (event.target instanceof HTMLButtonElement && ['Space', 'Enter'].includes(code)) return;
+  if (['ArrowUp','ArrowDown','Space'].includes(code)) event.preventDefault();
+  if (event.repeat) return;
+  if (state === 'playing' && (code === 'Escape' || code === 'KeyP')) {
+    pauseGame(!paused);
+    return;
+  }
+  if (paused) return;
+  if (state === 'customize') {
+    if (code === 'Escape' || code === 'Backspace') state = 'title';
+  } else if (state === 'title') {
+    if (code === 'KeyC') { state = 'customize'; customTab = 0; }
+    if (['Enter','Digit1','Digit2','Digit3'].includes(code)) {
+      lvl = code === 'Enter' ? 0 : Number(code.slice(-1)) - 1;
+      startLevel();
+    }
+  } else if (state === 'playing') {
+    setInput(code, true);
+  } else if (['Enter','Space','Escape'].includes(code)) {
+    handleClick(0, 0);
+  }
 });
-window.addEventListener('keyup',e=>{
-  if(e.key==='ArrowUp'||e.key===' '||e.key==='w')upDown=false;
-  if(e.key==='ArrowDown'||e.key==='s')mon.ducking=false;
-});
+window.addEventListener('keyup', event => setInput(event.code, false));
 
 canvas.addEventListener('click',e=>{
   const r=canvas.getBoundingClientRect();
@@ -255,6 +420,7 @@ function genLevel(){
   }
 }
 function startLevel(){
+  showControls(true);
   scroll=0;lvlScore=0;laserX=-130;hitTimer=0;shake=0;
   mon={y:GROUND-MON_H,vy:0,jumping:false,dblJump:true,ducking:false,rf:0,flash:0};
   particles=[];texts=[];genLevel();state='playing';
@@ -627,7 +793,7 @@ function drawHUD(){
   ctx.fillStyle='rgba(0,0,0,0.4)';rr(10,10,160,36,10);ctx.fill();
   ctx.fillStyle='#FFD700';ctx.beginPath();ctx.arc(32,28,10,0,Math.PI*2);ctx.fill();
   ctx.fillStyle='#FFF';ctx.font='bold 10px Arial';ctx.textAlign='center';ctx.fillText('$',32,31);
-  ctx.font='bold 18px Arial';ctx.textAlign='left';ctx.fillText(''+(totalScore+lvlScore),50,34);
+  ctx.font='bold 18px Arial';ctx.textAlign='left';ctx.fillText(String(totalScore + (state === 'playing' ? lvlScore : 0)),50,34);
   ctx.fillStyle='rgba(0,0,0,0.4)';const name=LEVELS[lvl].name;ctx.font='bold 14px Arial';const tw=ctx.measureText(name).width;
   rr(W/2-tw/2-12,10,tw+24,28,8);ctx.fill();ctx.fillStyle='#FFF';ctx.textAlign='center';ctx.fillText(name,W/2,30);
   ctx.fillStyle='rgba(0,0,0,0.3)';rr(W-210,10,200,12,6);ctx.fill();
@@ -866,17 +1032,17 @@ function drawLevelComplete(){
   ctx.fillStyle='#FDE68A';ctx.font='bold 48px Arial';ctx.textAlign='center';ctx.fillText('YOU WIN!',W/2,140);
   ctx.strokeStyle='#92400E';ctx.lineWidth=2;ctx.strokeText('YOU WIN!',W/2,140);
   ctx.fillStyle='#FFF';ctx.font='bold 22px Arial';ctx.fillText('Coins earned: +'+lvlScore,W/2,200);
-  ctx.fillText('Total score: '+(totalScore+lvlScore),W/2,235);
+  ctx.fillText('Total score: '+totalScore,W/2,235);
   ctx.fillStyle='#22C55E';rr(W/2-90,280,180,50,12);ctx.fill();ctx.fillStyle='#FFF';ctx.font='bold 22px Arial';
   ctx.fillText('Back to Menu \u2190',W/2,312);
-  ctx.fillStyle='#C4B5FD';ctx.font='16px Arial';ctx.fillText('Press any key or click',W/2,365);
+  ctx.fillStyle='#C4B5FD';ctx.font='16px Arial';ctx.fillText('Press Enter or tap',W/2,365);
 }
 function drawGameOver(){
   ctx.fillStyle='rgba(0,0,0,0.6)';ctx.fillRect(0,0,W,H);
   ctx.fillStyle='#EF4444';ctx.font='bold 48px Arial';ctx.textAlign='center';ctx.fillText('OH NO!',W/2,140);
   ctx.fillStyle='#FFF';ctx.font='22px Arial';ctx.fillText('The laser wall got you!',W/2,190);
   ctx.fillStyle='#EF4444';rr(W/2-90,240,180,50,12);ctx.fill();ctx.fillStyle='#FFF';ctx.font='bold 22px Arial';ctx.fillText('Try Again \u21BA',W/2,272);
-  ctx.fillStyle='#C4B5FD';ctx.font='16px Arial';ctx.fillText('Press any key or click',W/2,330);
+  ctx.fillStyle='#C4B5FD';ctx.font='16px Arial';ctx.fillText('Press Enter or tap',W/2,330);
 }
 function drawChampion(){
   const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'#7C3AED');g.addColorStop(1,'#4C1D95');
@@ -886,9 +1052,9 @@ function drawChampion(){
     ctx.save();ctx.translate(cx2,cy2);ctx.rotate(frame*0.02+i);ctx.fillRect(-4,-4,8,8);ctx.restore();}
   ctx.fillStyle='#FDE68A';ctx.font='60px Arial';ctx.textAlign='center';ctx.fillText('\u2B50',W/2,90);
   ctx.fillStyle='#FDE68A';ctx.font='bold 40px Arial';ctx.fillText("YOU'RE A MONSTER",W/2,160);ctx.fillText('CHAMPION!',W/2,210);
-  ctx.fillStyle='#FFF';ctx.font='bold 22px Arial';ctx.fillText('Final Score: '+(totalScore+lvlScore),W/2,270);
+  ctx.fillStyle='#FFF';ctx.font='bold 22px Arial';ctx.fillText('Final Score: '+totalScore,W/2,270);
   ctx.fillStyle='#8B5CF6';rr(W/2-90,300,180,50,12);ctx.fill();ctx.fillStyle='#FFF';ctx.font='bold 22px Arial';ctx.fillText('Play Again! \u2B50',W/2,332);
-  ctx.fillStyle='#C4B5FD';ctx.font='16px Arial';ctx.fillText('Press any key or click',W/2,385);
+  ctx.fillStyle='#C4B5FD';ctx.font='16px Arial';ctx.fillText('Press Enter or tap',W/2,385);
 }
 
 // ========== COLLISION ==========
@@ -906,8 +1072,9 @@ function update(dt){
   if(mon.jumping){mon.vy+=GRAVITY*dt;mon.y+=mon.vy*dt;
     if(mon.y>=GROUND-MON_H){mon.y=GROUND-MON_H;mon.vy=0;mon.jumping=false;mon.dblJump=true;}}
   laserX+=L.laserSpd*dt;
-  if(laserX+12>=MON_X){sndGameOver();state='gameOver';return;}
+  if(laserX+12>=MON_X){sndGameOver();showControls(false);state='gameOver';return;}
   if(scroll>=L.length-MON_X){
+    showControls(false);
     totalScore+=lvlScore;save.coins+=lvlScore;saveSave();sndWin();
     if(lvl>=LEVELS.length-1)state='champion';else state='levelComplete';return;}
   const mh=mon.ducking?DUCK_H:MON_H,my=mon.ducking?GROUND-DUCK_H:mon.y,mx=MON_X;
@@ -948,7 +1115,12 @@ function render(){
 
 // ========== GAME LOOP ==========
 let last=0;
-function loop(ts){const dt=Math.min((ts-last)/16.667,3);last=ts;update(dt);render();requestAnimationFrame(loop);}
+function loop(ts) {
+  const dt = Math.min((ts - last) / 16.667, 3);
+  last = ts;
+  if (!paused) { update(dt); render(); }
+  requestAnimationFrame(loop);
+}
 requestAnimationFrame(loop);
 
 })();
